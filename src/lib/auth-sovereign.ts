@@ -3,10 +3,17 @@ import { generateId, sha256Hex } from "./crypto";
 const JWT_SECRET_ENV = "JWT_SECRET";
 const RESEND_API_KEY_ENV = "RESEND_API_KEY";
 
+export class AuthNotConfiguredError extends Error {
+  constructor() {
+    super("authentication is not configured");
+    this.name = "AuthNotConfiguredError";
+  }
+}
+
 function getSecret(env: Env): string {
   const secret = (env as any)[JWT_SECRET_ENV];
-  if (!secret) console.warn("[AUTH WARNING] JWT_SECRET is not configured. Using insecure dev fallback.");
-  return secret ?? "dev-jwt-secret";
+  if (!secret) throw new AuthNotConfiguredError();
+  return secret;
 }
 
 async function hmacSign(secret: string, data: string): Promise<string> {

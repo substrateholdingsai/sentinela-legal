@@ -35,9 +35,9 @@ export async function rateLimitKV(env: Env, key: string, limit: number, windowSe
 }
 
 export async function requireApiKey(c: Context<{ Bindings: Env; Variables: { tenantId: string } }>, next: Next) {
-  const adminKey = c.env.ADMIN_API_KEY ?? c.env.ADMIN_KEY ?? "dev-admin-key";
-  if (!c.env.ADMIN_API_KEY && !c.env.ADMIN_KEY) {
-    console.warn("[AUTH WARNING] ADMIN_API_KEY is not configured in environment. Using fallback 'dev-admin-key'.");
+  const adminKey = c.env.ADMIN_API_KEY ?? c.env.ADMIN_KEY;
+  if (!adminKey) {
+    return c.json({ error: "Authentication is not configured" }, 503);
   }
 
   const auth = c.req.header("authorization") || "";

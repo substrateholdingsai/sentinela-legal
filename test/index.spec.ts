@@ -13,8 +13,11 @@ import { ingestCondusef } from "../src/ingestors/condusef";
 import { ingestCnbv } from "../src/ingestors/cnbv";
 import { ingestBanxico } from "../src/ingestors/banxico";
 import { parseDofFeed } from "../src/ingestors/dof-feed";
+import { issueJwt, verifyJwt, AuthNotConfiguredError } from "../src/lib/auth-sovereign";
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
+
+const adminEnv = { ...env, ADMIN_API_KEY: "test-admin-key" } as typeof env;
 
 beforeAll(async () => {
 	await env.DB.prepare(`CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, api_key_hash TEXT, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
@@ -107,7 +110,7 @@ describe("Sentinela worker", () => {
 			method: "POST",
 		});
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
+		const response = await worker.fetch(request, adminEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(401);
 		const json: any = await response.json();
@@ -121,22 +124,22 @@ describe("Sentinela worker", () => {
 			body: JSON.stringify({ name: "Test", email: "test@example.com", channels: ["fiscal"] }),
 		});
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
+		const response = await worker.fetch(request, adminEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(401);
 	});
 
-	it("authorizes /api/v1/subscribers with Bearer fallback token or ADMIN_KEY", async () => {
+	it("authorizes /api/v1/subscribers with Bearer token", async () => {
 		const request = new IncomingRequest("http://example.com/api/v1/subscribers", {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
-				Authorization: `Bearer ${env.ADMIN_KEY ?? "dev-admin-key"}`,
+				Authorization: `Bearer ${adminEnv.ADMIN_API_KEY}`,
 			},
 			body: JSON.stringify({}),
 		});
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
+		const response = await worker.fetch(request, adminEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		// Body validation fails with 400, proving auth passed
 		expect(response.status).toBe(400);
@@ -147,14 +150,72 @@ describe("Sentinela worker", () => {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
-				"x-api-key": env.ADMIN_KEY ?? "dev-admin-key",
+				"x-api-key": adminEnv.ADMIN_API_KEY as string,
 			},
 			body: JSON.stringify({}),
 		});
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
+		const response = await worker.fetch(request, adminEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(400);
+	});
+});
+
+describe("Fail-closed authentication (S0.1)", () => {
+	it("returns 503 when neither ADMIN_API_KEY nor ADMIN_KEY is configured", async () => {
+		const noAdminEnv = { ...env, ADMIN_API_KEY: undefined, ADMIN_KEY: undefined } as typeof env;
+		const request = new IncomingRequest("http://example.com/api/v1/events");
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, noAdminEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		expect(response.status).toBe(503);
+	});
+
+	it("returns 401 when admin key is configured but the presented key is wrong", async () => {
+		const request = new IncomingRequest("http://example.com/api/v1/events", {
+			headers: { "x-api-key": "wrong-key" },
+		});
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, adminEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		expect(response.status).toBe(401);
+	});
+
+	it("passes auth when the correct key is presented", async () => {
+		const request = new IncomingRequest("http://example.com/api/v1/subscribers", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"x-api-key": adminEnv.ADMIN_API_KEY as string,
+			},
+			body: JSON.stringify({}),
+		});
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, adminEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		// Body validation fails with 400, proving auth passed (not 401/503)
+		expect(response.status).toBe(400);
+	});
+
+	it("does not sign or verify a JWT when JWT_SECRET is missing", async () => {
+		const noSecretEnv = { ...env, JWT_SECRET: undefined } as unknown as Env;
+		await expect(issueJwt(noSecretEnv, "usr_1", "a@b.co")).rejects.toBeInstanceOf(AuthNotConfiguredError);
+		await expect(verifyJwt(noSecretEnv, "a.b.c")).rejects.toBeInstanceOf(AuthNotConfiguredError);
+	});
+
+	it("signs and verifies a JWT when JWT_SECRET is present", async () => {
+		const secretEnv = { ...env, JWT_SECRET: "unit-test-secret-value" } as unknown as Env;
+		const token = await issueJwt(secretEnv, "usr_1", "a@b.co");
+		const payload = await verifyJwt(secretEnv, token);
+		expect(payload).toMatchObject({ sub: "usr_1", email: "a@b.co" });
+	});
+
+	it("rejects a JWT signed with dev-jwt-secret when the real secret differs", async () => {
+		const devEnv = { ...env, JWT_SECRET: "dev-jwt-secret" } as unknown as Env;
+		const realEnv = { ...env, JWT_SECRET: "a-different-real-secret" } as unknown as Env;
+		const token = await issueJwt(devEnv, "usr_1", "a@b.co");
+		const payload = await verifyJwt(realEnv, token);
+		expect(payload).toBeNull();
 	});
 });
 
@@ -370,6 +431,7 @@ describe("Unit tests: BANXICO Ingestor", () => {
 describe("Auth Soberano Passwordless Flow", () => {
 	it("completes full auth lifecycle: request-code -> verify -> refresh -> logout", async () => {
 		const email = "vigilante@sentinela.test";
+		const secretEnv = { ...env, JWT_SECRET: "lifecycle-test-secret" } as unknown as Env;
 
 		// 1. Request code
 		const reqCode = new IncomingRequest("http://example.com/auth/request-code", {
@@ -378,7 +440,7 @@ describe("Auth Soberano Passwordless Flow", () => {
 			body: JSON.stringify({ email }),
 		});
 		const ctx1 = createExecutionContext();
-		const resCode = await worker.fetch(reqCode, env, ctx1);
+		const resCode = await worker.fetch(reqCode, secretEnv, ctx1);
 		await waitOnExecutionContext(ctx1);
 		expect(resCode.status).toBe(200);
 		const jsonCode: any = await resCode.json();
@@ -397,7 +459,7 @@ describe("Auth Soberano Passwordless Flow", () => {
 			body: JSON.stringify({ email, code: "000000" }),
 		});
 		const ctxBad = createExecutionContext();
-		const resBad = await worker.fetch(reqBad, env, ctxBad);
+		const resBad = await worker.fetch(reqBad, secretEnv, ctxBad);
 		await waitOnExecutionContext(ctxBad);
 		expect(resBad.status).toBe(401);
 
@@ -408,7 +470,7 @@ describe("Auth Soberano Passwordless Flow", () => {
 			body: JSON.stringify({ email, code: codeRow!.code }),
 		});
 		const ctx2 = createExecutionContext();
-		const resVerify = await worker.fetch(reqVerify, env, ctx2);
+		const resVerify = await worker.fetch(reqVerify, secretEnv, ctx2);
 		await waitOnExecutionContext(ctx2);
 		expect(resVerify.status).toBe(200);
 		const jsonVerify: any = await resVerify.json();
@@ -422,7 +484,7 @@ describe("Auth Soberano Passwordless Flow", () => {
 			body: JSON.stringify({ refresh_token: jsonVerify.refresh_token }),
 		});
 		const ctx3 = createExecutionContext();
-		const resRefresh = await worker.fetch(reqRefresh, env, ctx3);
+		const resRefresh = await worker.fetch(reqRefresh, secretEnv, ctx3);
 		await waitOnExecutionContext(ctx3);
 		expect(resRefresh.status).toBe(200);
 		const jsonRefresh: any = await resRefresh.json();
@@ -437,7 +499,7 @@ describe("Auth Soberano Passwordless Flow", () => {
 			},
 		});
 		const ctx4 = createExecutionContext();
-		const resLogout = await worker.fetch(reqLogout, env, ctx4);
+		const resLogout = await worker.fetch(reqLogout, secretEnv, ctx4);
 		await waitOnExecutionContext(ctx4);
 		expect(resLogout.status).toBe(200);
 		const jsonLogout: any = await resLogout.json();

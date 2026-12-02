@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { createSubscriber, listSubscribers, listEvents } from "./lib/db";
 import { runPipeline } from "./pipeline";
 import { requireApiKey, rateLimitKV } from "./lib/auth";
-import { sendCode, verifyCode, issueJwt, verifyJwt, createRefresh, rotateRefresh, revokeJwt } from "./lib/auth-sovereign";
+import { sendCode, verifyCode, issueJwt, verifyJwt, createRefresh, rotateRefresh, revokeJwt, AuthNotConfiguredError } from "./lib/auth-sovereign";
 import { LANDING_HTML } from "./landing/page";
 import { DOF_RSS_URL } from "./ingestors/dof";
 import { parseDofFeed } from "./ingestors/dof-feed";
@@ -243,8 +243,17 @@ app.post("/auth/verify", async (c) => {
 
   const userId = await verifyCode(c.env, body.email, body.code);
   if (!userId) return c.json({ error: "invalid code" }, 401);
-  const jwt = await issueJwt(c.env, userId, body.email);
-  const refresh = await createRefresh(c.env, userId);
+  let jwt: string;
+  let refresh: string;
+  try {
+    jwt = await issueJwt(c.env, userId, body.email);
+    refresh = await createRefresh(c.env, userId);
+  } catch (error) {
+    if (error instanceof AuthNotConfiguredError) {
+      return c.json({ error: "Authentication is not configured" }, 503);
+    }
+    throw error;
+  }
   return c.json({ token: jwt, refresh_token: refresh });
 });
 
@@ -258,14 +267,30 @@ app.post("/auth/refresh", async (c) => {
   const res = await rotateRefresh(c.env, body.refresh_token);
   if (!res) return c.json({ error: "invalid refresh" }, 401);
   const user = await c.env.DB.prepare("SELECT email FROM auth_users WHERE id = ?").bind(res.userId).first<any>();
-  const jwt = await issueJwt(c.env, res.userId, user?.email ?? "");
+  let jwt: string;
+  try {
+    jwt = await issueJwt(c.env, res.userId, user?.email ?? "");
+  } catch (error) {
+    if (error instanceof AuthNotConfiguredError) {
+      return c.json({ error: "Authentication is not configured" }, 503);
+    }
+    throw error;
+  }
   return c.json({ token: jwt, refresh_token: res.newRefresh });
 });
 
 app.post("/auth/logout", async (c) => {
   const auth = c.req.header("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const payload = await verifyJwt(c.env, token);
+  let payload: Awaited<ReturnType<typeof verifyJwt>>;
+  try {
+    payload = await verifyJwt(c.env, token);
+  } catch (error) {
+    if (error instanceof AuthNotConfiguredError) {
+      return c.json({ error: "Authentication is not configured" }, 503);
+    }
+    throw error;
+  }
   if (payload) await revokeJwt(c.env, payload.jti, Math.floor(Date.now() / 1000) + 3600);
   return c.json({ ok: true });
 });
