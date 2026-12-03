@@ -1,4 +1,4 @@
-import { classifyChannel } from "./keywords";
+import { classifyChannel, classifyDofTitle } from "./keywords";
 import type { IngestedItem, IngestResult, Source } from "../types";
 
 const SIDOF_BASE = "https://sidof.segob.gob.mx/dof/sidof/notas";
@@ -34,8 +34,12 @@ function fechaNotaToUrl(fecha: string | undefined, fallback: string): string {
 export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestResult> {
   let httpStatus: number | null = null;
   let error: string | null = null;
+  let failureStatus: number | null = null;
+  let failureError: string | null = null;
   const items: IngestedItem[] = [];
   let rawCount = 0;
+  let skippedNoTitle = 0;
+  let excludedCount = 0;
 
   const now = new Date();
   const today = formatDateSIDOF(now);
@@ -51,27 +55,42 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
         headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
       });
     } catch (e: any) {
-      error = String(e?.message ?? e);
+      if (failureError === null) {
+        failureError = String(e?.message ?? e);
+      }
       continue;
     }
 
-    httpStatus = res.status;
+    // D6: capture first failure status (not the last)
     if (!res.ok) {
-      const body = (await res.text()).slice(0, 200);
-      error = `HTTP ${res.status}: ${body}`;
+      if (failureError === null) {
+        failureStatus = res.status;
+        const body = (await res.text()).slice(0, 200);
+        failureError = `HTTP ${res.status}: ${body}`;
+      }
       continue;
+    }
+
+    // On success, set httpStatus only if no prior failure
+    if (failureStatus === null) {
+      httpStatus = res.status;
     }
 
     let json: any;
     try {
       json = await res.json();
     } catch (e: any) {
-      error = `JSON invalido para ${dateStr}: ${String(e?.message ?? e)}`;
+      if (failureError === null) {
+        failureError = `JSON invalido para ${dateStr}: ${String(e?.message ?? e)}`;
+      }
       continue;
     }
 
     if (json.messageCode !== 200) {
-      error = `SIDOF messageCode != 200 para ${dateStr}: ${json.messageCode}`;
+      if (failureError === null) {
+        failureStatus = res.status;
+        failureError = `SIDOF messageCode != 200 para ${dateStr}: ${json.messageCode}`;
+      }
       continue;
     }
 
@@ -84,25 +103,44 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
       const codNota = String(n.codNota ?? "");
       if (!codNota) continue;
       rawCount++;
+
+      // D2: exclude CONVOCATORIAS
+      const orgUno = String(n.nombreCodOrgaUno ?? "");
+      if (/CONVOCATORIAS/i.test(orgUno)) {
+        excludedCount++;
+        continue;
+      }
+
       const title = String(n.titulo ?? "");
-      const orgParts: string[] = [];
-      if (n.nombreCodOrgaUno) orgParts.push(String(n.nombreCodOrgaUno));
-      if (n.codOrgaDos) orgParts.push(String(n.codOrgaDos));
-      const rawSnippet = orgParts.length > 0 ? `${title} (${orgParts.join(" - ")})` : title;
-      const channel = classifyChannel(`${title} ${rawSnippet}`);
+
+      // D1: empty title → rawCount but not retained
+      if (!title.trim()) {
+        skippedNoTitle++;
+        continue;
+      }
+
+      // D1: classify SOLO by title (not organism)
+      // D3: use classifyDofTitle which discards "circular-only" titles
+      const orgDos = n.codOrgaDos ? String(n.codOrgaDos) : undefined;
+      const channel = classifyDofTitle(title, orgDos);
       if (channel === null) continue;
+
       const fechaUrl = fechaNotaToUrl(n.fecha, dateStr);
       items.push({
         source: "DOF",
         source_url: `https://dof.gob.mx/nota_detalle.php?codigo=${codNota}&fecha=${fechaUrl}`,
         source_id: `dof_${codNota}`,
         title,
-        raw_snippet: rawSnippet,
+        raw_snippet: title,
         channel_hint: channel,
         publishedAt: toPublishedAt(n.fecha),
       });
     }
   }
+
+  // D6: first failure status takes precedence over any success status
+  httpStatus = failureStatus ?? httpStatus;
+  error = failureError ?? error;
 
   return {
     items,
@@ -110,5 +148,7 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
     httpStatus,
     rawCount,
     keptCount: items.length,
+    skippedNoTitle,
+    excludedCount,
   };
 }

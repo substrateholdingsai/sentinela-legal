@@ -75,3 +75,23 @@ export function classifyChannel(text: string): Channel | null {
   }
   return max > 0 ? best : null;
 }
+
+export function classifyDofTitle(title: string, orgDos?: string): Channel | null {
+  const channel = classifyChannel(title);
+  if (channel === null) return null;
+  if (channel === "fintech_banca") {
+    const otherFintechBancaPatterns = [
+      /cnbv/i, /banxico/i, /pld/i, /lavado/i, /fintech/i, /banca/i,
+      /spei/i, /ifpe/i, /capitalizaci/i, /medios de disposici/i,
+    ];
+    const hasCircular = /circular\b/i.test(title);
+    const hasOther = otherFintechBancaPatterns.some((re) => re.test(title));
+    if (hasCircular && !hasOther) {
+      if (orgDos && (/BANCO DE MEXICO/i.test(orgDos) || /COMISION NACIONAL BANCARIA/i.test(orgDos))) {
+        return channel;
+      }
+      return null;
+    }
+  }
+  return channel;
+}

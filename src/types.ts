@@ -46,6 +46,8 @@ export interface IngestResult {
   httpStatus: number | null;
   rawCount: number;
   keptCount: number;
+  skippedNoTitle?: number;
+  excludedCount?: number;
 }
 
 export interface SourceResult {
