@@ -100,8 +100,8 @@ app.get("/api/public/dof/latest", async (c) => {
       title: it.title,
       url: it.source_url,
       summary: it.raw_snippet,
-      publishedAt: null,
-    }));
+      publishedAt: it.publishedAt ?? null,
+    })).slice(0, 5);
   } catch (err) {
     console.error("Unable to fetch the DOF feed", err);
     return c.json({ error: "No fue posible consultar el feed oficial del DOF." }, 502);

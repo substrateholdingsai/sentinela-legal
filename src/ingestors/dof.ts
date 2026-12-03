@@ -5,23 +5,14 @@ const SIDOF_BASE = "https://sidof.segob.gob.mx/dof/sidof/notas";
 const USER_AGENT = "Sentinela/1.0 (+https://sentinela.substrateholdingsai.workers.dev; pavel@arksystems.site)";
 
 function formatDateSIDOF(date: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
+  const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Mexico_City",
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
-  })
-    .format(date)
-    .replace(/\//g, "-");
-}
-
-function formatDateDOFUrl(date: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Mexico_City",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).format(date);
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("day")}-${get("month")}-${get("year")}`;
 }
 
 function toPublishedAt(fecha: string | undefined): string | null {
@@ -30,6 +21,14 @@ function toPublishedAt(fecha: string | undefined): string | null {
   if (!m) return null;
   const [, dd, mm, yyyy] = m;
   return `${yyyy}-${mm}-${dd}T00:00:00.000Z`;
+}
+
+function fechaNotaToUrl(fecha: string | undefined, fallback: string): string {
+  if (!fecha) return fallback;
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(fecha);
+  if (!m) return fallback;
+  const [, dd, mm, yyyy] = m;
+  return `${dd}/${mm}/${yyyy}`;
 }
 
 export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestResult> {
@@ -81,8 +80,6 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
     const extraordinarias: any[] = Array.isArray(json.NotasExtraordinarias) ? json.NotasExtraordinarias : [];
     const notas = [...matutinas, ...vespertinas, ...extraordinarias];
 
-    const fechaDOF = formatDateDOFUrl(now);
-
     for (const n of notas) {
       const codNota = String(n.codNota ?? "");
       if (!codNota) continue;
@@ -94,13 +91,15 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
       const rawSnippet = orgParts.length > 0 ? `${title} (${orgParts.join(" - ")})` : title;
       const channel = classifyChannel(`${title} ${rawSnippet}`);
       if (channel === null) continue;
+      const fechaUrl = fechaNotaToUrl(n.fecha, dateStr);
       items.push({
         source: "DOF",
-        source_url: `https://dof.gob.mx/nota_detalle.php?codigo=${codNota}&fecha=${fechaDOF}`,
+        source_url: `https://dof.gob.mx/nota_detalle.php?codigo=${codNota}&fecha=${fechaUrl}`,
         source_id: `dof_${codNota}`,
         title,
         raw_snippet: rawSnippet,
         channel_hint: channel,
+        publishedAt: toPublishedAt(n.fecha),
       });
     }
   }

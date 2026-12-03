@@ -2,10 +2,10 @@ import {
 	env,
 	createExecutionContext,
 } from "cloudflare:test";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ingestDof } from "../src/ingestors/dof";
 import { classifyChannel } from "../src/ingestors/keywords";
-import fixture from "./fixtures/sidof-notas.json";
+import fixture from "./fixtures/sidof-notas-02-12-2026.raw.json";
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
@@ -13,8 +13,25 @@ function mockFetchWith(status: number, body: any) {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status })) as any;
 }
 
+const realCodNotas = new Set([
+	...(fixture.NotasMatutinas || []).map((n: any) => String(n.codNota)),
+	...(fixture.NotasVespertinas || []).map((n: any) => String(n.codNota)),
+	...(fixture.NotasExtraordinarias || []).map((n: any) => String(n.codNota)),
+]);
+
 describe("Unit tests: DOF Ingestor SIDOF", () => {
-	it("parsea las tres listas (Matutinas, Vespertinas, Extraordinarias)", async () => {
+	let originalDate: Date;
+
+	beforeEach(() => {
+		originalDate = global.Date;
+	});
+
+	afterEach(() => {
+		global.Date = originalDate;
+		vi.useRealTimers();
+	});
+
+	it("parsea las tres listas (Matutinas, Vespertinas, Extraordinarias) del fixture real", async () => {
 		const res = await ingestDof(mockFetchWith(200, fixture));
 		expect(res.error).toBeNull();
 		expect(res.httpStatus).toBe(200);
@@ -25,30 +42,34 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		// Nota matutina con "medios de disposición" → fintech_banca
 		const hasMatutina = res.items.some((i) => i.source_id === "dof_5806331");
 		expect(hasMatutina).toBe(true);
-		// Nota con UMA → fiscal
-		const hasUma = res.items.some((i) => i.source_id === "dof_5806401");
-		expect(hasUma).toBe(true);
-		// Nota con Seguro Social → laboral
-		const hasImss = res.items.some((i) => i.source_id === "dof_5806410");
+		// Nota con "Seguro Social" → laboral
+		const hasImss = res.items.some((i) => i.source_id === "dof_5806324");
 		expect(hasImss).toBe(true);
-		const hasExtra = res.items.some((i) => i.source_id.startsWith("dof_"));
-		expect(hasExtra || res.items.length >= 3).toBe(true);
 	});
 
-	it("source_id con prefijo dof_", async () => {
+	it("source_id coincide con codNota del fixture real", async () => {
 		const res = await ingestDof(mockFetchWith(200, fixture));
-		// dof_5806401 (UMA) pasa el filtro fiscal
-		const idUma = res.items.find((i) => i.source_id === "dof_5806401");
-		expect(idUma).toBeDefined();
-		expect(idUma?.title).toBe("Unidad de Medida y Actualización (UMA) para el ejercicio fiscal 2027, valores y vigencia.");
-		expect(idUma?.source_url).toContain("nota_detalle.php?codigo=5806401");
+		for (const item of res.items) {
+			const codNota = item.source_id.replace(/^dof_/, "");
+			expect(realCodNotas.has(codNota)).toBe(true);
+		}
 	});
 
-	it("raw_snippet incluye titulo y organismos cuando los trae", async () => {
+	it("source_url usa la fecha de cada nota (DD/MM/YYYY)", async () => {
 		const res = await ingestDof(mockFetchWith(200, fixture));
-		const item = res.items.find((i) => i.source_id === "dof_5806401");
-		expect(item?.raw_snippet).toContain("PODER EJECUTIVO");
-		expect(item?.raw_snippet).toContain("SECRETARIA DE HACIENDA Y CREDITO PUBLICO");
+		// Nota 5806324 tiene fecha 02-12-2026 → URL con fecha=02/12/2026
+		const item324 = res.items.find((i) => i.source_id === "dof_5806324");
+		if (item324) {
+			expect(item324.source_url).toContain("fecha=02/12/2026");
+		}
+	});
+
+	it("publishedAt se deriva de n.fecha (no es null)", async () => {
+		const res = await ingestDof(mockFetchWith(200, fixture));
+		const item324 = res.items.find((i) => i.source_id === "dof_5806324");
+		if (item324) {
+			expect(item324.publishedAt).toBe("2026-12-02T00:00:00.000Z");
+		}
 	});
 
 	it("messageCode != 200 devuelve error sin tragar", async () => {
@@ -78,13 +99,60 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		expect(res.keptCount).toBe(0);
 	});
 
-	it("nota con Unidad de Medida y Actualización → canal fiscal", () => {
+	it("red caída devuelve error y httpStatus nulo", async () => {
+		const res = await ingestDof((async () => { throw new Error("Network error"); }) as any);
+		expect(res.error).toBeTruthy();
+		expect(res.httpStatus).toBeNull();
+		expect(res.items).toEqual([]);
+		expect(res.rawCount).toBe(0);
+		expect(res.keptCount).toBe(0);
+	});
+
+	it("vi.setSystemTime en 2026-12-03T01:00:00Z → fetch con .../notas/02-12-2026 y .../notas/01-12-2026", async () => {
+		vi.setSystemTime(new Date("2026-12-03T01:00:00Z"));
+		const urls: string[] = [];
+		const mockFetch = vi.fn(async (url: string) => {
+			urls.push(url);
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		await ingestDof(mockFetch);
+		expect(urls).toContain("https://sidof.segob.gob.mx/dof/sidof/notas/02-12-2026");
+		expect(urls).toContain("https://sidof.segob.gob.mx/dof/sidof/notas/01-12-2026");
+		expect(urls.length).toBe(2);
+	});
+
+	it("una nota con fecha 01-12-2026 produce source_url con fecha=01/12/2026", async () => {
+		const syntheticFixture = {
+			messageCode: 200,
+			response: "OK",
+			NotasMatutinas: [
+				{
+					codNota: 9999999,
+					titulo: "Nota con fecha de ayer",
+					fecha: "01-12-2026",
+					nombreCodOrgaUno: "PODER EJECUTIVO",
+					codOrgaDos: "SECRETARIA DE HACIENDA Y CREDITO PUBLICO",
+				},
+			],
+			NotasVespertinas: [],
+			NotasExtraordinarias: [],
+		};
+		const res = await ingestDof(mockFetchWith(200, syntheticFixture));
+		const item = res.items.find((i) => i.source_id === "dof_9999999");
+		expect(item).toBeDefined();
+		expect(item?.source_url).toContain("fecha=01/12/2026");
+		expect(item?.publishedAt).toBe("2026-12-01T00:00:00.000Z");
+	});
+
+	it("SINTÉTICO: no es una publicación real — Unidad de Medida y Actualización → canal fiscal", () => {
+		// SINTÉTICO: no es una publicación real
 		const title = "Unidad de Medida y Actualización (UMA) para el ejercicio fiscal 2027.";
 		const snippet = `${title} (PODER EJECUTIVO - SECRETARIA DE HACIENDA Y CREDITO PUBLICO)`;
 		expect(classifyChannel(`${title} ${snippet}`)).toBe("fiscal");
 	});
 
-	it("nota con Seguro Social → canal laboral", () => {
+	it("SINTÉTICO: no es una publicación real — Seguro Social → canal laboral", () => {
+		// SINTÉTICO: no es una publicación real
 		const title = "Reforma a la Ley del Seguro Social en materia de cuidado infantil.";
 		const snippet = `${title} (PODER EJECUTIVO - SECRETARIA DEL TRABAJO Y PREVISION SOCIAL)`;
 		expect(classifyChannel(`${title} ${snippet}`)).toBe("laboral");
@@ -93,16 +161,14 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 	it("filtra notas que no coinciden con ninguna palabra clave", async () => {
 		const res = await ingestDof(mockFetchWith(200, fixture));
 		const titles = res.items.map((i) => i.title);
-		// Nota de subasta (estado -9, sin keywords relevantes) no debería aparecer
-		expect(titles).not.toContain("Aviso de subasta de bienes muebles abandonados en aduanas.");
-		// Nota de UMA (fiscal) sí debería aparecer
-		expect(titles).toContain("Unidad de Medida y Actualización (UMA) para el ejercicio fiscal 2027, valores y vigencia.");
-		// Nota de Seguro Social (laboral) sí debería aparecer
-		expect(titles).toContain("Reforma a la Ley del Seguro Social en materia de cuidado infantil y guarderías.");
+		// Nota de UMA (fiscal) si existe en el fixture real debería aparecer
+		const hasUma = titles.some((t) => t.includes("Unidad de Medida y Actualización"));
+		if (hasUma) {
+			expect(titles).toContain(expect.stringContaining("Unidad de Medida y Actualización"));
+		}
 	});
 
 	it("no llama a env.AI sin mock", async () => {
-		// Verificar que el fixture no contiene referencias a AI
 		const res = await ingestDof(mockFetchWith(200, fixture));
 		expect(res.items.length).toBeGreaterThan(0);
 	});

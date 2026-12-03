@@ -59,10 +59,23 @@ describe("Sentinela worker", () => {
 		expect(html).toContain("SENTINELA");
 	});
 
-	it("serves recent DOF feed items from SIDOF and caches the result briefly", async () => {
+	it("serves recent DOF feed items from SIDOF (max 5) and caches the result briefly", async () => {
 		const cacheKey = "public:dof:latest:v1";
 		await env.KV.delete(cacheKey);
-		const sidofFixture = { messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] };
+		const sidofFixture = {
+			messageCode: 200,
+			response: "OK",
+			NotasMatutinas: [
+				{ codNota: 1, titulo: "Nota matutina 1", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+				{ codNota: 2, titulo: "Nota matutina 2", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+				{ codNota: 3, titulo: "Nota matutina 3", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+				{ codNota: 4, titulo: "Nota matutina 4", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+				{ codNota: 5, titulo: "Nota matutina 5", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+				{ codNota: 6, titulo: "Nota matutina 6", fecha: "02-12-2026", nombreCodOrgaUno: "PE", codOrgaDos: "SHCP" },
+			],
+			NotasVespertinas: [],
+			NotasExtraordinarias: [],
+		};
 		const mockFetch = vi.fn(async () => new Response(JSON.stringify(sidofFixture), { status: 200 }));
 		vi.stubGlobal("fetch", mockFetch);
 
@@ -70,8 +83,10 @@ describe("Sentinela worker", () => {
 			const first = await worker.fetch(new IncomingRequest("http://example.com/api/public/dof/latest"), env, createExecutionContext());
 			expect(first.status).toBe(200);
 			expect(first.headers.get("Cache-Control")).toContain("max-age=300");
-			const payload = await first.json() as { items: Array<{ title: string; url: string }>; updatedAt: string };
+			const payload = await first.json() as { items: Array<{ title: string; url: string; publishedAt: string | null }>; updatedAt: string };
 			expect(Array.isArray(payload.items)).toBe(true);
+			// Cortado a 5 items
+			expect(payload.items.length).toBe(5);
 			expect(payload.updatedAt).toBeTruthy();
 			// ingestDof consulta hoy y ayer = 2 llamadas a fetch
 			expect(mockFetch).toHaveBeenCalledTimes(2);

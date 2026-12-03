@@ -37,6 +37,7 @@ export interface IngestedItem {
   title: string;
   raw_snippet: string;
   channel_hint: Channel | null;
+  publishedAt: string | null;
 }
 
 export interface IngestResult {
