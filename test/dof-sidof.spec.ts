@@ -220,6 +220,25 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		expect(urls.length).toBe(2);
 	});
 
+	it("SIDOF no solicita application/json en las consultas de hoy y ayer", async () => {
+		const requests: Array<{ url: string; init?: RequestInit }> = [];
+		const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+			requests.push({ url, init });
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		await ingestDof(mockFetch);
+
+		expect(requests.map((request) => request.url)).toEqual([
+			"https://sidof.segob.gob.mx/dof/sidof/notas/02-12-2026",
+			"https://sidof.segob.gob.mx/dof/sidof/notas/01-12-2026",
+		]);
+		for (const request of requests) {
+			const headers = request.init?.headers as Record<string, string> | undefined;
+			expect(headers?.["Accept"]).toBeUndefined();
+			expect(Object.values(headers ?? {})).not.toContain("application/json");
+		}
+	});
+
 	it("vi.setSystemTime en 2026-12-10T18:00:00Z → fetch con .../notas/10-12-2026 y .../notas/09-12-2026 (sin fixture del 02-12)", async () => {
 		vi.setSystemTime(new Date("2026-12-10T18:00:00Z"));
 		const urls: string[] = [];

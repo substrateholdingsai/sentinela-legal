@@ -52,7 +52,7 @@ export async function ingestDof(fetchFn: typeof fetch = fetch): Promise<IngestRe
     let res: Response;
     try {
       res = await fetchFn(`${SIDOF_BASE}/${dateStr}`, {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+        headers: { "User-Agent": USER_AGENT },
       });
     } catch (e: any) {
       if (failureError === null) {
