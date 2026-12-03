@@ -32,6 +32,7 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 
 	beforeEach(() => {
 		originalDate = global.Date;
+		vi.setSystemTime(new Date("2026-12-03T01:00:00Z"));
 	});
 
 	afterEach(() => {
@@ -208,7 +209,6 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 	});
 
 	it("vi.setSystemTime en 2026-12-03T01:00:00Z → fetch con .../notas/02-12-2026 y .../notas/01-12-2026", async () => {
-		vi.setSystemTime(new Date("2026-12-03T01:00:00Z"));
 		const urls: string[] = [];
 		const mockFetch = vi.fn(async (url: string) => {
 			urls.push(url);
@@ -218,6 +218,20 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		expect(urls).toContain("https://sidof.segob.gob.mx/dof/sidof/notas/02-12-2026");
 		expect(urls).toContain("https://sidof.segob.gob.mx/dof/sidof/notas/01-12-2026");
 		expect(urls.length).toBe(2);
+	});
+
+	it("vi.setSystemTime en 2026-12-10T18:00:00Z → fetch con .../notas/10-12-2026 y .../notas/09-12-2026 (sin fixture del 02-12)", async () => {
+		vi.setSystemTime(new Date("2026-12-10T18:00:00Z"));
+		const urls: string[] = [];
+		const mockFetch = vi.fn(async (url: string) => {
+			urls.push(url);
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		await ingestDof(mockFetch);
+		expect(urls).toEqual([
+			"https://sidof.segob.gob.mx/dof/sidof/notas/10-12-2026",
+			"https://sidof.segob.gob.mx/dof/sidof/notas/09-12-2026",
+		]);
 	});
 
 	it("una nota con fecha 01-12-2026 produce source_url con fecha=01/12/2026", async () => {

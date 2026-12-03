@@ -1,4 +1,4 @@
-import { classifyChannel, classifyDofTitle } from "./keywords";
+import { classifyDofTitle } from "./keywords";
 import type { IngestedItem, IngestResult, Source } from "../types";
 
 const SIDOF_BASE = "https://sidof.segob.gob.mx/dof/sidof/notas";
