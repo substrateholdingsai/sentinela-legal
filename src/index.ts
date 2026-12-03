@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { createSubscriber, listSubscribers, listEvents } from "./lib/db";
 import { runPipeline } from "./pipeline";
 import { requireApiKey, rateLimitKV } from "./lib/auth";
-import { sendCode, verifyCode, issueJwt, verifyJwt, createRefresh, rotateRefresh, revokeJwt, AuthNotConfiguredError } from "./lib/auth-sovereign";
+import { sendCode, verifyCode, issueJwt, verifyJwt, createRefresh, rotateRefresh, revokeJwt, AuthNotConfiguredError, isAuthConfigured } from "./lib/auth-sovereign";
 import { LANDING_HTML } from "./landing/page";
 import { DOF_RSS_URL } from "./ingestors/dof";
 import { parseDofFeed } from "./ingestors/dof-feed";
@@ -220,6 +220,8 @@ app.post("/auth/request-code", async (c) => {
 });
 
 app.post("/auth/verify", async (c) => {
+  // Preflight: fail closed before verifyCode() marks the one-time code as used.
+  if (!isAuthConfigured(c.env)) return c.json({ error: "Authentication is not configured" }, 503);
   const ip = c.req.header("cf-connecting-ip") || "unknown";
   const body = await parseJson(c);
   if (!body) return c.json({ error: "invalid JSON" }, 400);
@@ -258,6 +260,8 @@ app.post("/auth/verify", async (c) => {
 });
 
 app.post("/auth/refresh", async (c) => {
+  // Preflight: fail closed before rotateRefresh() revokes the presented session.
+  if (!isAuthConfigured(c.env)) return c.json({ error: "Authentication is not configured" }, 503);
   const body = await parseJson(c);
   if (!body) return c.json({ error: "invalid JSON" }, 400);
   if (!body?.refresh_token) return c.json({ error: "refresh_token required" }, 400);

@@ -428,6 +428,65 @@ describe("Unit tests: BANXICO Ingestor", () => {
 	});
 });
 
+describe("Auth preflight: JWT_SECRET checked before consuming state", () => {
+	const noSecretEnv = { ...env, JWT_SECRET: undefined } as unknown as Env;
+	const secretEnv = { ...env, JWT_SECRET: "preflight-test-secret" } as unknown as Env;
+
+	async function post(path: string, body: unknown, e: Env): Promise<Response> {
+		const request = new IncomingRequest(`http://example.com${path}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, e, ctx);
+		await waitOnExecutionContext(ctx);
+		return response;
+	}
+
+	it("/auth/verify returns 503 without JWT_SECRET and leaves the code unused", async () => {
+		const email = "preflight-verify@sentinela.test";
+		const code = "123456";
+		const id = generateId("code");
+		const expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+		await env.DB.prepare("INSERT INTO auth_codes (id, email, code, expires_at) VALUES (?, ?, ?, ?)").bind(id, email, code, expires).run();
+
+		const res = await post("/auth/verify", { email, code }, noSecretEnv);
+		expect(res.status).toBe(503);
+
+		const row = await env.DB.prepare("SELECT used FROM auth_codes WHERE id = ?").bind(id).first<{ used: number }>();
+		expect(row?.used).toBe(0);
+		const user = await env.DB.prepare("SELECT 1 FROM auth_users WHERE email = ?").bind(email).first();
+		expect(user).toBeNull();
+
+		// The same code still works once the secret is configured.
+		const ok = await post("/auth/verify", { email, code }, secretEnv);
+		expect(ok.status).toBe(200);
+	});
+
+	it("/auth/refresh returns 503 without JWT_SECRET and leaves the session unrevoked", async () => {
+		const userId = generateId("usr");
+		await env.DB.prepare("INSERT INTO auth_users (id, email) VALUES (?, ?)").bind(userId, "preflight-refresh@sentinela.test").run();
+		const refreshToken = generateId("ref") + generateId("ref");
+		const sessionId = generateId("ses");
+		const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+		await env.DB.prepare("INSERT INTO auth_sessions (id, user_id, refresh_token, expires_at) VALUES (?, ?, ?, ?)")
+			.bind(sessionId, userId, await sha256Hex(refreshToken), expires).run();
+
+		const res = await post("/auth/refresh", { refresh_token: refreshToken }, noSecretEnv);
+		expect(res.status).toBe(503);
+
+		const row = await env.DB.prepare("SELECT revoked FROM auth_sessions WHERE id = ?").bind(sessionId).first<{ revoked: number }>();
+		expect(row?.revoked).toBe(0);
+		const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM auth_sessions WHERE user_id = ?").bind(userId).first<{ n: number }>();
+		expect(count?.n).toBe(1);
+
+		// The same refresh token still works once the secret is configured.
+		const ok = await post("/auth/refresh", { refresh_token: refreshToken }, secretEnv);
+		expect(ok.status).toBe(200);
+	});
+});
+
 describe("Auth Soberano Passwordless Flow", () => {
 	it("completes full auth lifecycle: request-code -> verify -> refresh -> logout", async () => {
 		const email = "vigilante@sentinela.test";

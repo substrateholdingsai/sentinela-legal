@@ -16,6 +16,11 @@ function getSecret(env: Env): string {
   return secret;
 }
 
+/** True when JWT_SECRET is configured. Routes call this before any state change (code use, session rotation). */
+export function isAuthConfigured(env: Env): boolean {
+  return Boolean((env as any)[JWT_SECRET_ENV]);
+}
+
 async function hmacSign(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
