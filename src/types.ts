@@ -49,7 +49,6 @@ export interface IngestResult {
 
 export interface SourceResult {
   source: Source;
-  items: IngestedItem[];
   error: string | null;
   httpStatus: number | null;
   rawCount: number;
@@ -65,6 +64,7 @@ export interface PipelineSummary {
   totalSkipped: number;
   totalFailed: number;
   totalDispatchFailures: number;
+  truncatedCount: number;
   runAt: string;
 }
 

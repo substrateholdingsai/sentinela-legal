@@ -6,9 +6,8 @@ import {
 import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 import worker from "../src/index";
 import { ingestDof } from "../src/ingestors/dof";
-import { runPipeline } from "../src/pipeline";
+import { runPipeline, allocateQuota, AI_CACHE_TTL } from "../src/pipeline";
 import { getEventBySourceId } from "../src/lib/db";
-import { AI_CACHE_TTL } from "../src/pipeline";
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
@@ -59,6 +58,33 @@ describe("S1.6 pipeline observability — ingestores", () => {
 });
 
 describe("S1.6 pipeline observability — deduplicación y cuota", () => {
+	it("allocateQuota aplica cuota y reparte sobrante sin dejar sin lugar a otra fuente", () => {
+		const r1 = allocateQuota({ DOF: 30, SAT: 0, CONDUSEF: 0, CNBV: 0, BANXICO: 0 }, 25, 8);
+		expect(r1.DOF).toBe(25);
+		expect(r1.SAT).toBe(0);
+		expect(r1.CONDUSEF).toBe(0);
+		expect(r1.CNBV).toBe(0);
+		expect(r1.BANXICO).toBe(0);
+
+		const r2 = allocateQuota({ DOF: 20, SAT: 20, CONDUSEF: 0, CNBV: 0, BANXICO: 0 }, 25, 8);
+		expect(r2.DOF + r2.SAT).toBe(25);
+		expect(r2.DOF).toBeGreaterThanOrEqual(8);
+		expect(r2.SAT).toBeGreaterThanOrEqual(8);
+		expect(r2.CONDUSEF).toBe(0);
+		expect(r2.CNBV).toBe(0);
+		expect(r2.BANXICO).toBe(0);
+
+		const r3 = allocateQuota({ DOF: 10, SAT: 10, CONDUSEF: 10, CNBV: 10, BANXICO: 10 }, 25, 8);
+		expect(r3.DOF + r3.SAT + r3.CONDUSEF + r3.CNBV + r3.BANXICO).toBe(25);
+		expect(r3.DOF).toBeGreaterThanOrEqual(1);
+		expect(r3.SAT).toBeGreaterThanOrEqual(1);
+		expect(r3.CONDUSEF).toBeGreaterThanOrEqual(1);
+		expect(r3.CNBV).toBeGreaterThanOrEqual(1);
+		expect(r3.BANXICO).toBeGreaterThanOrEqual(1);
+		for (const s of Object.keys(r3) as (keyof typeof r3)[]) {
+			expect(r3[s]).toBeLessThanOrEqual(8);
+		}
+	});
 	it("getEventBySourceId considera (source, source_id) — scoping por fuente", async () => {
 		await env.DB.prepare(`INSERT INTO regulatory_events (id, source, source_url, source_id, channel, title, summary, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`)
 			.bind("e1", "DOF", "https://dof.gob.mx/x", "id-1", "fiscal", "t", "s", "MEDIUM").run();
@@ -80,6 +106,7 @@ describe("S1.6 pipeline observability — deduplicación y cuota", () => {
 			await env.KV.put(`seen:DOF:seen-item-${i}`, "1", { expirationTtl: AI_CACHE_TTL });
 		}
 
+		const originalAI = env.AI;
 		env.AI = { run: vi.fn(async () => ({ response: JSON.stringify({ channel: "fiscal", severity: "MEDIUM", summary: "s", effective_date: null, laws_affected: [], action_required: "revisar" }) }) ) } as any;
 
 		vi.stubGlobal("fetch", vi.fn(async (url: any) => {
@@ -108,6 +135,7 @@ describe("S1.6 pipeline observability — deduplicación y cuota", () => {
 			expect(result.processed).toBeGreaterThan(0);
 		} finally {
 			vi.unstubAllGlobals();
+			env.AI = originalAI;
 		}
 	}, 30000);
 });
