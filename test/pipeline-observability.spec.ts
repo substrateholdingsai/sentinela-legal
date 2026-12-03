@@ -103,7 +103,7 @@ describe("S1.6 pipeline observability — deduplicación y cuota", () => {
 
 	it("inanición: una fuente con 30 ítems ya vistos no deja fuera a otra", async () => {
 		for (let i = 0; i < 30; i++) {
-			await env.KV.put(`seen:DOF:seen-item-${i}`, "1", { expirationTtl: AI_CACHE_TTL });
+			await env.KV.put(`seen:DOF:dof_seen-item-${i}`, "1", { expirationTtl: AI_CACHE_TTL });
 		}
 
 		const originalAI = env.AI;
@@ -111,11 +111,15 @@ describe("S1.6 pipeline observability — deduplicación y cuota", () => {
 
 		vi.stubGlobal("fetch", vi.fn(async (url: any) => {
 			const u = String(url);
-			if (u.includes("dof.gob.mx/rss")) {
-				const items = Array.from({ length: 30 }, (_, i) =>
-					`<item><title>Nuevo impuesto sobre la renta ${i}</title><link>https://dof.gob.mx/nota/${i}</link><description>desc ${i}</description><guid>seen-item-${i}</guid></item>`,
-				).join("");
-				return new Response(`<rss><channel>${items}</channel></rss>`, { status: 200 });
+			if (u.includes("sidof.segob.gob.mx/dof/sidof/notas")) {
+				const notas = Array.from({ length: 30 }, (_, i) => ({
+					codNota: `seen-item-${i}`,
+					titulo: `Nuevo impuesto sobre la renta ${i}`,
+					fecha: "02-12-2026",
+					nombreCodOrgaUno: "PODER EJECUTIVO",
+					codOrgaDos: "SECRETARIA DE HACIENDA Y CREDITO PUBLICO",
+				}));
+				return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: notas, NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
 			}
 			if (u.includes("sat.gob.mx")) {
 				const links = Array.from({ length: 5 }, (_, i) =>
@@ -130,7 +134,8 @@ describe("S1.6 pipeline observability — deduplicación y cuota", () => {
 			const raw = await env.KV.get("pipeline:last_run");
 			expect(raw).toBeTruthy();
 			const summary = JSON.parse(raw!);
-			expect(summary.sources.DOF.skipped).toBe(30);
+			expect(summary.sources.DOF.skipped).toBe(40);
+			expect(summary.truncatedCount).toBe(20);
 			expect(summary.sources.SAT.processed).toBeGreaterThan(0);
 			expect(result.processed).toBeGreaterThan(0);
 		} finally {

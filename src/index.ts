@@ -4,8 +4,7 @@ import { runPipeline } from "./pipeline";
 import { requireApiKey, rateLimitKV } from "./lib/auth";
 import { sendCode, verifyCode, issueJwt, verifyJwt, createRefresh, rotateRefresh, revokeJwt, AuthNotConfiguredError, isAuthConfigured } from "./lib/auth-sovereign";
 import { LANDING_HTML } from "./landing/page";
-import { DOF_RSS_URL } from "./ingestors/dof";
-import { parseDofFeed } from "./ingestors/dof-feed";
+import { ingestDof } from "./ingestors/dof";
 import { sha256Hex } from "./lib/crypto";
 
 const app = new Hono<{ Bindings: Env; Variables: { tenantId: string } }>();
@@ -85,20 +84,29 @@ app.get("/api/public/dof/latest", async (c) => {
     }
   }
 
-  let xml: string;
+  let items: { title: string; url: string; summary: string; publishedAt: string | null }[];
+  let httpStatus: number | null = null;
+  let error: string | null = null;
+
   try {
-    const response = await fetch(DOF_RSS_URL, { headers: { "User-Agent": "Sentinela/1.0" } });
-    if (!response.ok) {
-      console.error(`The official DOF feed returned HTTP ${response.status}`);
+    const result = await ingestDof();
+    httpStatus = result.httpStatus;
+    error = result.error;
+    if (result.error && !result.items.length) {
+      console.error(`SIDOF DOF feed unavailable: ${result.error}`);
       return c.json({ error: "El feed oficial del DOF no está disponible en este momento." }, 502);
     }
-    xml = await response.text();
-  } catch (error) {
-    console.error("Unable to fetch the official DOF feed", error);
+    items = result.items.map((it) => ({
+      title: it.title,
+      url: it.source_url,
+      summary: it.raw_snippet,
+      publishedAt: null,
+    }));
+  } catch (err) {
+    console.error("Unable to fetch the DOF feed", err);
     return c.json({ error: "No fue posible consultar el feed oficial del DOF." }, 502);
   }
 
-  const items = parseDofFeed(xml).slice(0, 5);
   const payload = { items, updatedAt: new Date().toISOString() };
   await c.env.KV.put(cacheKey, JSON.stringify(payload), { expirationTtl: 300 });
   return c.json(payload, 200, { "Cache-Control": "public, max-age=300" });

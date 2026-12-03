@@ -1,4 +1,4 @@
-import type { IngestedItem, Source, Channel } from "../types";
+import type { Channel } from "../types";
 
 const KEYWORDS: Record<Channel, RegExp[]> = {
   fiscal: [
@@ -11,6 +11,12 @@ const KEYWORDS: Record<Channel, RegExp[]> = {
     /69-?b/i,
     /declaraci/i,
     /buz.n tributario/i,
+    /unidad de medida y actualizaci/i,
+    /\bUMA\b/,
+    /c.digo fiscal/i,
+    /ley de ingresos/i,
+    /precios al consumidor/i,
+    /recargos/i,
   ],
   cobranza: [
     /condusef/i,
@@ -48,6 +54,7 @@ const KEYWORDS: Record<Channel, RegExp[]> = {
     /repse/i,
     /subcontrataci/i,
     /utilidades|ptu/i,
+    /seguro social/i,
   ],
 };
 
@@ -67,32 +74,4 @@ export function classifyChannel(text: string): Channel | null {
     }
   }
   return max > 0 ? best : null;
-}
-
-export function parseRssItems(xml: string, source: Source): IngestedItem[] {
-  return parseRssItemsRaw(xml, source).filter((i) => i.channel_hint !== null);
-}
-
-export function parseRssItemsRaw(xml: string, source: Source): IngestedItem[] {
-  const items: IngestedItem[] = [];
-  const itemRegex = /<item[\s\S]*?<\/item>/gi;
-  const matches = xml.match(itemRegex) || [];
-  for (const m of matches) {
-    const title = (m.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
-    const link = (m.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] || "").trim();
-    const desc = (m.match(/<description[^>]*>([\s\S]*?)<\/description>/i)?.[1] || "").replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, "").trim();
-    const guid = (m.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i)?.[1] || link || title).trim();
-    if (!title) continue;
-    const combined = `${title} ${desc}`;
-    const channel = classifyChannel(combined);
-    items.push({
-      source,
-      source_url: link,
-      source_id: guid,
-      title,
-      raw_snippet: desc.slice(0, 2000),
-      channel_hint: channel,
-    });
-  }
-  return items;
 }

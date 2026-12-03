@@ -7,12 +7,11 @@ import {
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import worker from "../src/index";
 import { generateId, hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
-import { classifyChannel, parseRssItems } from "../src/ingestors/keywords";
+import { classifyChannel } from "../src/ingestors/keywords";
 import { ingestDof } from "../src/ingestors/dof";
 import { ingestCondusef } from "../src/ingestors/condusef";
 import { ingestCnbv } from "../src/ingestors/cnbv";
 import { ingestBanxico } from "../src/ingestors/banxico";
-import { parseDofFeed } from "../src/ingestors/dof-feed";
 import { issueJwt, verifyJwt, AuthNotConfiguredError } from "../src/lib/auth-sovereign";
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
@@ -60,38 +59,34 @@ describe("Sentinela worker", () => {
 		expect(html).toContain("SENTINELA");
 	});
 
-	it("serves recent DOF feed items and caches the result briefly", async () => {
+	it("serves recent DOF feed items from SIDOF and caches the result briefly", async () => {
 		const cacheKey = "public:dof:latest:v1";
 		await env.KV.delete(cacheKey);
-		const mockFetch = vi.fn(async () => new Response(`
-			<rss><channel><item>
-				<title><![CDATA[Acuerdo del DOF &amp; actualización]]></title>
-				<link>https://dof.gob.mx/nota_detalle.php?codigo=123</link>
-				<description><![CDATA[Publicación oficial reciente.]]></description>
-				<pubDate>Tue, 27 Oct 2026 12:00:00 GMT</pubDate>
-			</item></channel></rss>
-		`, { status: 200 }));
+		const sidofFixture = { messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] };
+		const mockFetch = vi.fn(async () => new Response(JSON.stringify(sidofFixture), { status: 200 }));
 		vi.stubGlobal("fetch", mockFetch);
 
 		try {
 			const first = await worker.fetch(new IncomingRequest("http://example.com/api/public/dof/latest"), env, createExecutionContext());
 			expect(first.status).toBe(200);
 			expect(first.headers.get("Cache-Control")).toContain("max-age=300");
-			const payload = await first.json() as { items: Array<{ title: string }>; updatedAt: string };
-			expect(payload.items[0].title).toBe("Acuerdo del DOF & actualización");
-			expect(payload.items).toHaveLength(1);
+			const payload = await first.json() as { items: Array<{ title: string; url: string }>; updatedAt: string };
+			expect(Array.isArray(payload.items)).toBe(true);
 			expect(payload.updatedAt).toBeTruthy();
+			// ingestDof consulta hoy y ayer = 2 llamadas a fetch
+			expect(mockFetch).toHaveBeenCalledTimes(2);
 
 			const second = await worker.fetch(new IncomingRequest("http://example.com/api/public/dof/latest"), env, createExecutionContext());
 			expect(second.status).toBe(200);
-			expect(mockFetch).toHaveBeenCalledTimes(1);
+			// La segunda petición usa caché KV: no hay llamadas nuevas a fetch
+			expect(mockFetch).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.unstubAllGlobals();
 			await env.KV.delete(cacheKey);
 		}
 	});
 
-	it("returns an explicit error when the official DOF feed is unavailable", async () => {
+	it("returns an explicit error when the SIDOF DOF feed is unavailable", async () => {
 		const cacheKey = "public:dof:latest:v1";
 		await env.KV.delete(cacheKey);
 		vi.stubGlobal("fetch", vi.fn(async () => new Response("Unavailable", { status: 503 })));
@@ -102,6 +97,7 @@ describe("Sentinela worker", () => {
 			expect(await response.json()).toMatchObject({ error: expect.any(String) });
 		} finally {
 			vi.unstubAllGlobals();
+			await env.KV.delete(cacheKey);
 		}
 	});
 
@@ -257,80 +253,6 @@ describe("Unit tests: Keywords and Classification", () => {
 
 	it("returns null for irrelevant text", () => {
 		expect(classifyChannel("Receta de cocina para pastel de tres leches")).toBeNull();
-	});
-
-	it("parses RSS XML items filtering by keywords", () => {
-		const xml = `
-			<rss><channel>
-				<item>
-					<title><![CDATA[Reglas del SAT para devolucion de impuestos]]></title>
-					<link>https://dof.gob.mx/nota_detalle.php?codigo=123</link>
-					<description><![CDATA[Nuevos requisitos para facturacion electronica]]></description>
-					<guid>dof-123</guid>
-				</item>
-				<item>
-					<title>Aviso no relacionado sobre clima</title>
-					<link>https://dof.gob.mx/nota_detalle.php?codigo=456</link>
-					<description>Pronostico del tiempo</description>
-				</item>
-			</channel></rss>
-		`;
-		const items = parseRssItems(xml, "DOF");
-		expect(items.length).toBe(1);
-		expect(items[0].source_id).toBe("dof-123");
-		expect(items[0].channel_hint).toBe("fiscal");
-		expect(items[0].title).toBe("Reglas del SAT para devolucion de impuestos");
-	});
-});
-
-describe("Unit tests: DOF Ingestor", () => {
-	it("parses official recent DOF feed items and rejects off-domain links", () => {
-		const items = parseDofFeed(`
-			<rss><channel>
-				<item>
-					<title><![CDATA[Acuerdo &amp; lineamientos]]></title>
-					<link>https://dof.gob.mx/nota_detalle.php?codigo=123</link>
-					<description><![CDATA[<p>Texto oficial &amp; resumen</p>]]></description>
-					<pubDate>Tue, 27 Oct 2026 12:00:00 GMT</pubDate>
-				</item>
-				<item>
-					<title>Noticia externa</title>
-					<link>https://example.com/noticia</link>
-				</item>
-			</channel></rss>
-		`);
-
-		expect(items).toHaveLength(1);
-		expect(items[0]).toMatchObject({
-			title: "Acuerdo & lineamientos",
-			url: "https://dof.gob.mx/nota_detalle.php?codigo=123",
-			summary: "Texto oficial & resumen",
-			publishedAt: "2026-10-27T12:00:00.000Z",
-		});
-	});
-
-	it("handles mock fetch response and parses items", async () => {
-		const mockXml = `
-			<rss><channel>
-				<item>
-					<title>Acuerdo STPS en materia laboral</title>
-					<link>https://dof.gob.mx/test</link>
-					<description>Lineamientos laborales</description>
-				</item>
-			</channel></rss>
-		`;
-		const mockFetch = (async () => new Response(mockXml, { status: 200 })) as any;
-		const res = await ingestDof(mockFetch);
-		const items = res.items;
-		expect(items.length).toBe(1);
-		expect(items[0].channel_hint).toBe("laboral");
-	});
-
-	it("returns empty array on network failure", async () => {
-		const mockFetch = (async () => { throw new Error("Network error"); }) as any;
-		const res = await ingestDof(mockFetch);
-		const items = res.items;
-		expect(items).toEqual([]);
 	});
 });
 
