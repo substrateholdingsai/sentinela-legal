@@ -128,7 +128,7 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 			NotasMatutinas: [
 				{
 					codNota: 9999999,
-					titulo: "Nota con fecha de ayer",
+					titulo: "Aviso de impuesto sobre la renta con fecha de ayer",
 					fecha: "01-12-2026",
 					nombreCodOrgaUno: "PODER EJECUTIVO",
 					codOrgaDos: "SECRETARIA DE HACIENDA Y CREDITO PUBLICO",

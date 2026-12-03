@@ -55,6 +55,7 @@ export async function ingestCondusef(fetchFn: typeof fetch = fetch): Promise<Ing
         title: c.title,
         raw_snippet: `${c.title}. Publicado el: ${c.timeStr}`.trim(),
         channel_hint: channel,
+        publishedAt: null,
       });
     }
     return { items, error: null, httpStatus, rawCount, keptCount: items.length };

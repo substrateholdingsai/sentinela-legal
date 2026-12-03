@@ -56,6 +56,7 @@ export async function ingestBanxico(fetchFn: typeof fetch = fetch): Promise<Inge
         title: c.title,
         raw_snippet: `${c.title}. Disposición regulatoria emitida por el Banco de México. Asunto: ${c.subject || "Normativa Financiera"}`.trim(),
         channel_hint: channel,
+        publishedAt: null,
       });
     }
     return { items, error: null, httpStatus, rawCount, keptCount: items.length };

@@ -42,6 +42,7 @@ export async function ingestSat(fetchFn: typeof fetch = fetch): Promise<IngestRe
         title: c.text,
         raw_snippet: c.text,
         channel_hint: channel || "fiscal",
+        publishedAt: null,
       });
     }
     return { items, error: null, httpStatus, rawCount, keptCount: items.length };
