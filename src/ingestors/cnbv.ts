@@ -1,10 +1,13 @@
 import { classifyChannel } from "./keywords";
-import type { IngestedItem } from "../types";
+import type { IngestedItem, IngestResult, Source } from "../types";
 
 export const CNBV_PRENSA_URL = "https://www.gob.mx/cnbv/archivo/prensa";
 
-export async function ingestCnbv(fetchFn: typeof fetch = fetch): Promise<IngestedItem[]> {
+export async function ingestCnbv(fetchFn: typeof fetch = fetch): Promise<IngestResult> {
+  let httpStatus: number | null = null;
+  let error: string | null = null;
   const items: IngestedItem[] = [];
+  let rawCount = 0;
   try {
     const res = await fetchFn(CNBV_PRENSA_URL, {
       headers: {
@@ -12,17 +15,20 @@ export async function ingestCnbv(fetchFn: typeof fetch = fetch): Promise<Ingeste
         "Accept": "text/html,application/xhtml+xml",
       },
     });
-    if (!res.ok) return items;
+    httpStatus = res.status;
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 200);
+      error = `HTTP ${res.status}: ${body}`;
+      return { items: [], error, httpStatus, rawCount: 0, keptCount: 0 };
+    }
     const html = await res.text();
-
-    // Parse gob.mx <article> blocks
     const articleRegex = /<article[\s\S]*?<\/article>/gi;
     const articles = html.match(articleRegex) || [];
-
+    const candidates: { title: string; sourceUrl: string; sourceId: string; timeStr: string }[] = [];
     for (const article of articles) {
       const titleMatch = article.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
       const linkMatch = article.match(/<a[^>]*class="[^"]*small-link[^"]*"[^>]*href="([^"]+)"/i) ||
-                         article.match(/<a[^>]*href="([^"]*\/cnbv\/prensa\/[^"]*)"/i);
+                        article.match(/<a[^>]*href="([^"]*\/cnbv\/prensa\/[^"]*)"/i);
       const timeMatch = article.match(/<time[^>]*datetime="([^"]+)"[^>]*>([\s\S]*?)<\/time>/i);
 
       const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, "").trim() : "";
@@ -30,31 +36,30 @@ export async function ingestCnbv(fetchFn: typeof fetch = fetch): Promise<Ingeste
       const timeStr = timeMatch ? timeMatch[1].trim() : "";
 
       if (!title || !rawHref) continue;
-
       const sourceUrl = rawHref.startsWith("http") ? rawHref : `https://www.gob.mx${rawHref}`;
       const sourceId = rawHref.split("?")[0].replace(/^\/cnbv\/prensa\//, "") || rawHref;
-
-      const combined = `${title} ${timeStr} cnbv banca fintech capitalizacion regulacion`;
+      candidates.push({ title, sourceUrl, sourceId, timeStr });
+    }
+    rawCount = candidates.length;
+    const seen = new Set<string>();
+    for (const c of candidates) {
+      const combined = `${c.title} ${c.timeStr} cnbv banca fintech capitalizacion regulacion`;
       const channel = classifyChannel(combined) || "fintech_banca";
-
+      const source_id = `cnbv_${c.sourceId}`;
+      if (seen.has(source_id)) continue;
+      seen.add(source_id);
       items.push({
         source: "CNBV",
-        source_url: sourceUrl,
-        source_id: `cnbv_${sourceId}`,
-        title,
-        raw_snippet: `${title}. Publicado el: ${timeStr}`.trim(),
+        source_url: c.sourceUrl,
+        source_id,
+        title: c.title,
+        raw_snippet: `${c.title}. Publicado el: ${c.timeStr}`.trim(),
         channel_hint: channel,
       });
     }
-  } catch {
-    // Fail silently on network errors
+    return { items, error: null, httpStatus, rawCount, keptCount: items.length };
+  } catch (e: any) {
+    error = String(e?.message ?? e);
+    return { items: [], error, httpStatus: null, rawCount: 0, keptCount: 0 };
   }
-
-  // Deduplicate by source_id
-  const seen = new Set<string>();
-  return items.filter((i) => {
-    if (seen.has(i.source_id)) return false;
-    seen.add(i.source_id);
-    return true;
-  });
 }

@@ -1,0 +1,130 @@
+import {
+	env,
+	createExecutionContext,
+	waitOnExecutionContext,
+} from "cloudflare:test";
+import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
+import worker from "../src/index";
+import { ingestDof } from "../src/ingestors/dof";
+import { runPipeline } from "../src/pipeline";
+import { getEventBySourceId } from "../src/lib/db";
+import { AI_CACHE_TTL } from "../src/pipeline";
+
+const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
+
+const adminEnv = { ...env, ADMIN_API_KEY: "test-admin-key" } as typeof env;
+
+beforeAll(async () => {
+	await env.DB.prepare(`CREATE TABLE IF NOT EXISTS regulatory_events (id TEXT PRIMARY KEY, source TEXT NOT NULL, source_url TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, severity TEXT NOT NULL, effective_date TEXT, laws_affected TEXT, raw_snippet TEXT, action_required TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+});
+
+afterEach(async () => {
+	vi.unstubAllGlobals();
+	await env.KV.delete("pipeline:last_run");
+	// clear seen keys
+	const keys = await env.KV.list({ prefix: "seen:" });
+	for (const k of keys.keys) await env.KV.delete(k.name);
+	await env.DB.prepare("DELETE FROM regulatory_events").run();
+});
+
+describe("S1.6 pipeline observability — ingestores", () => {
+	it("fetch 500 → error y httpStatus 500 con el cuerpo recortado", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("Service Unavailable", { status: 500 })));
+		try {
+			const res = await ingestDof();
+			expect(res.error).toBeTruthy();
+			expect(res.httpStatus).toBe(500);
+			expect(res.items).toEqual([]);
+			expect(res.rawCount).toBe(0);
+			expect(res.keptCount).toBe(0);
+			expect(res.error).toContain("500");
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("red caída → error y httpStatus nulo", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => {
+			throw new Error("Network error");
+		}));
+		try {
+			const res = await ingestDof();
+			expect(res.error).toBeTruthy();
+			expect(res.httpStatus).toBeNull();
+			expect(res.items).toEqual([]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+});
+
+describe("S1.6 pipeline observability — deduplicación y cuota", () => {
+	it("getEventBySourceId considera (source, source_id) — scoping por fuente", async () => {
+		await env.DB.prepare(`INSERT INTO regulatory_events (id, source, source_url, source_id, channel, title, summary, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`)
+			.bind("e1", "DOF", "https://dof.gob.mx/x", "id-1", "fiscal", "t", "s", "MEDIUM").run();
+		await env.DB.prepare(`INSERT INTO regulatory_events (id, source, source_url, source_id, channel, title, summary, severity, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`)
+			.bind("e2", "CNBV", "https://www.gob.mx/cnbv/y", "id-2", "fintech_banca", "t2", "s2", "MEDIUM").run();
+
+		const a = await getEventBySourceId(env.DB, "DOF", "id-1");
+		const b = await getEventBySourceId(env.DB, "CNBV", "id-2");
+		const cross = await getEventBySourceId(env.DB, "DOF", "id-2");
+		expect(a?.id).toBe("e1");
+		expect(b?.id).toBe("e2");
+		expect(cross).toBeNull();
+		expect(a?.source).toBe("DOF");
+		expect(b?.source).toBe("CNBV");
+	});
+
+	it("inanición: una fuente con 30 ítems ya vistos no deja fuera a otra", async () => {
+		for (let i = 0; i < 30; i++) {
+			await env.KV.put(`seen:DOF:seen-item-${i}`, "1", { expirationTtl: AI_CACHE_TTL });
+		}
+
+		env.AI = { run: vi.fn(async () => ({ response: JSON.stringify({ channel: "fiscal", severity: "MEDIUM", summary: "s", effective_date: null, laws_affected: [], action_required: "revisar" }) }) ) } as any;
+
+		vi.stubGlobal("fetch", vi.fn(async (url: any) => {
+			const u = String(url);
+			if (u.includes("dof.gob.mx/rss")) {
+				const items = Array.from({ length: 30 }, (_, i) =>
+					`<item><title>Nuevo impuesto sobre la renta ${i}</title><link>https://dof.gob.mx/nota/${i}</link><description>desc ${i}</description><guid>seen-item-${i}</guid></item>`,
+				).join("");
+				return new Response(`<rss><channel>${items}</channel></rss>`, { status: 200 });
+			}
+			if (u.includes("sat.gob.mx")) {
+				const links = Array.from({ length: 5 }, (_, i) =>
+					`<a href="/tramite/${i}" >Tramite SAT ${i} con descripcion larga suficiente</a>`,
+				).join("");
+				return new Response(`<html>${links}</html>`, { status: 200 });
+			}
+			return new Response("", { status: 404 });
+		}));
+		try {
+			const result = await runPipeline(env as any);
+			const raw = await env.KV.get("pipeline:last_run");
+			expect(raw).toBeTruthy();
+			const summary = JSON.parse(raw!);
+			expect(summary.sources.DOF.skipped).toBe(30);
+			expect(summary.sources.SAT.processed).toBeGreaterThan(0);
+			expect(result.processed).toBeGreaterThan(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	}, 30000);
+});
+
+describe("S1.6 pipeline observability — endpoint de estado", () => {
+	it("GET /api/v1/pipeline/status → 401 sin llave", async () => {
+		const res = await worker.fetch(new IncomingRequest("http://example.com/api/v1/pipeline/status"), adminEnv, createExecutionContext());
+		expect(res.status).toBe(401);
+	});
+
+	it("GET /api/v1/pipeline/status → 200 con llave (o 404 si no hay corrida)", async () => {
+		await env.KV.put("pipeline:last_run", JSON.stringify({ sources: {}, totalProcessed: 0, totalSkipped: 0, totalFailed: 0, totalDispatchFailures: 0, runAt: new Date().toISOString() }));
+		const res = await worker.fetch(new IncomingRequest("http://example.com/api/v1/pipeline/status", {
+			headers: { "x-api-key": "test-admin-key" },
+		}), adminEnv, createExecutionContext());
+		expect(res.status).toBe(200);
+		const json = await res.json();
+		expect(json.totalProcessed).toBe(0);
+	});
+});

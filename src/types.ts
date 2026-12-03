@@ -39,6 +39,35 @@ export interface IngestedItem {
   channel_hint: Channel | null;
 }
 
+export interface IngestResult {
+  items: IngestedItem[];
+  error: string | null;
+  httpStatus: number | null;
+  rawCount: number;
+  keptCount: number;
+}
+
+export interface SourceResult {
+  source: Source;
+  items: IngestedItem[];
+  error: string | null;
+  httpStatus: number | null;
+  rawCount: number;
+  keptCount: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface PipelineSummary {
+  sources: Record<Source, SourceResult>;
+  totalProcessed: number;
+  totalSkipped: number;
+  totalFailed: number;
+  totalDispatchFailures: number;
+  runAt: string;
+}
+
 export interface Tenant {
   id: string;
   name: string;

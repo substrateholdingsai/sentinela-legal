@@ -40,9 +40,12 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Pro
   }
 }
 
-export async function dispatchEvent(env: Env, event: RegulatoryEvent): Promise<void> {
+export async function dispatchEvent(env: Env, event: RegulatoryEvent): Promise<{ failures: number; total: number }> {
   const subs = await listSubscribers(env.DB, undefined, true);
+  let failures = 0;
+  let total = 0;
   for (const sub of subs) {
+    total++;
     if (!sub.channels.includes(event.channel as any)) continue;
     if (!sub.webhook_url) continue;
     if (!isSafeUrl(sub.webhook_url)) continue;
@@ -91,6 +94,9 @@ export async function dispatchEvent(env: Env, event: RegulatoryEvent): Promise<v
       }
     }
 
+    const failed = statusCode === null || statusCode === 0 || statusCode >= 400;
+    if (failed) failures++;
+
     await logDelivery(env.DB, {
       id: generateId("del"),
       subscriber_id: sub.id,
@@ -99,4 +105,5 @@ export async function dispatchEvent(env: Env, event: RegulatoryEvent): Promise<v
       response_body: responseBody,
     });
   }
+  return { failures, total };
 }

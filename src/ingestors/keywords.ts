@@ -70,6 +70,10 @@ export function classifyChannel(text: string): Channel | null {
 }
 
 export function parseRssItems(xml: string, source: Source): IngestedItem[] {
+  return parseRssItemsRaw(xml, source).filter((i) => i.channel_hint !== null);
+}
+
+export function parseRssItemsRaw(xml: string, source: Source): IngestedItem[] {
   const items: IngestedItem[] = [];
   const itemRegex = /<item[\s\S]*?<\/item>/gi;
   const matches = xml.match(itemRegex) || [];
@@ -81,7 +85,6 @@ export function parseRssItems(xml: string, source: Source): IngestedItem[] {
     if (!title) continue;
     const combined = `${title} ${desc}`;
     const channel = classifyChannel(combined);
-    if (!channel) continue;
     items.push({
       source,
       source_url: link,

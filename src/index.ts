@@ -196,6 +196,18 @@ app.post("/api/v1/run", async (c) => {
   return c.json(result);
 });
 
+app.get("/api/v1/pipeline/status", async (c) => {
+  const raw = await c.env.KV.get("pipeline:last_run");
+  if (!raw) {
+    return c.json({ error: "No hay corrida de pipeline registrada" }, 404);
+  }
+  try {
+    return c.json(JSON.parse(raw), 200);
+  } catch {
+    return c.json({ error: "Resumen de pipeline corrupto" }, 500);
+  }
+});
+
 app.post("/auth/request-code", async (c) => {
   const ip = c.req.header("cf-connecting-ip") || "unknown";
   const body = await parseJson(c);

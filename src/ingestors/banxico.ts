@@ -1,10 +1,13 @@
 import { classifyChannel } from "./keywords";
-import type { IngestedItem } from "../types";
+import type { IngestedItem, IngestResult, Source } from "../types";
 
 export const BANXICO_NORMATIVA_URL = "https://www.banxico.org.mx/marco-normativo/normativa-agrupada-por-ano-cr.html";
 
-export async function ingestBanxico(fetchFn: typeof fetch = fetch): Promise<IngestedItem[]> {
+export async function ingestBanxico(fetchFn: typeof fetch = fetch): Promise<IngestResult> {
+  let httpStatus: number | null = null;
+  let error: string | null = null;
   const items: IngestedItem[] = [];
+  let rawCount = 0;
   try {
     const res = await fetchFn(BANXICO_NORMATIVA_URL, {
       headers: {
@@ -12,56 +15,52 @@ export async function ingestBanxico(fetchFn: typeof fetch = fetch): Promise<Inge
         "Accept": "text/html,application/xhtml+xml",
       },
     });
-    if (!res.ok) return items;
+    httpStatus = res.status;
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 200);
+      error = `HTTP ${res.status}: ${body}`;
+      return { items: [], error, httpStatus, rawCount: 0, keptCount: 0 };
+    }
     const html = await res.text();
-
-    // Match <tr> elements inside the table
     const rowRegex = /<tr>[\s\S]*?<\/tr>/gi;
     const rows = html.match(rowRegex) || [];
-
+    const candidates: { circularNum: string; subject: string; sourceUrl: string; sourceId: string; title: string }[] = [];
     for (const row of rows) {
-      // Find the circular link and number
       const linkMatch = row.match(/<td[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>\s*<\/td>/i);
       if (!linkMatch) continue;
-
       const rawHref = linkMatch[1].trim();
       const circularNum = linkMatch[2].replace(/<[^>]+>/g, "").trim();
-
-      // Find the subject cell (second td)
       const tdMatches = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)];
       let subject = "";
       if (tdMatches.length >= 2) {
         subject = tdMatches[1][1].replace(/<[^>]+>/g, "").trim();
       }
-
       if (!circularNum || !rawHref) continue;
-
       const title = `Circular ${circularNum}${subject ? `: ${subject}` : ""}`;
       const sourceUrl = rawHref.startsWith("http") ? rawHref : `https://www.banxico.org.mx${rawHref}`;
       const cleanNum = circularNum.replace(/[^a-zA-Z0-9_-]/g, "_");
       const sourceId = `banxico_circ_${cleanNum}`;
-
-      const combined = `${title} ${subject} banxico circular spei pagos credito`;
+      candidates.push({ circularNum, subject, sourceUrl, sourceId, title });
+    }
+    rawCount = candidates.length;
+    const seen = new Set<string>();
+    for (const c of candidates) {
+      const combined = `${c.title} ${c.subject} banxico circular spei pagos credito`;
       const channel = classifyChannel(combined) || "fintech_banca";
-
+      if (seen.has(c.sourceId)) continue;
+      seen.add(c.sourceId);
       items.push({
         source: "BANXICO",
-        source_url: sourceUrl,
-        source_id: sourceId,
-        title,
-        raw_snippet: `${title}. Disposición regulatoria emitida por el Banco de México. Asunto: ${subject || "Normativa Financiera"}`.trim(),
+        source_url: c.sourceUrl,
+        source_id: c.sourceId,
+        title: c.title,
+        raw_snippet: `${c.title}. Disposición regulatoria emitida por el Banco de México. Asunto: ${c.subject || "Normativa Financiera"}`.trim(),
         channel_hint: channel,
       });
     }
-  } catch {
-    // Fail silently on network errors
+    return { items, error: null, httpStatus, rawCount, keptCount: items.length };
+  } catch (e: any) {
+    error = String(e?.message ?? e);
+    return { items: [], error, httpStatus: null, rawCount: 0, keptCount: 0 };
   }
-
-  // Deduplicate by source_id
-  const seen = new Set<string>();
-  return items.filter((i) => {
-    if (seen.has(i.source_id)) return false;
-    seen.add(i.source_id);
-    return true;
-  });
 }

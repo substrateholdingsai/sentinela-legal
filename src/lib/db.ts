@@ -1,4 +1,4 @@
-import type { RegulatoryEvent, Subscriber, Channel, Tenant } from "../types";
+import type { RegulatoryEvent, Subscriber, Channel, Tenant, Source } from "../types";
 import { generateId, hmacSha256Hex } from "./crypto";
 
 export async function insertEvent(db: D1Database, ev: Omit<RegulatoryEvent, "created_at"> & { created_at?: string }): Promise<void> {
@@ -25,8 +25,8 @@ export async function insertEvent(db: D1Database, ev: Omit<RegulatoryEvent, "cre
     .run();
 }
 
-export async function getEventBySourceId(db: D1Database, sourceId: string): Promise<RegulatoryEvent | null> {
-  const row = await db.prepare("SELECT * FROM regulatory_events WHERE source_id = ?").bind(sourceId).first<any>();
+export async function getEventBySourceId(db: D1Database, source: Source, sourceId: string): Promise<RegulatoryEvent | null> {
+  const row = await db.prepare("SELECT * FROM regulatory_events WHERE source = ? AND source_id = ?").bind(source, sourceId).first<any>();
   if (!row) return null;
   return rowToEvent(row);
 }

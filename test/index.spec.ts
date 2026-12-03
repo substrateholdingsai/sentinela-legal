@@ -320,14 +320,16 @@ describe("Unit tests: DOF Ingestor", () => {
 			</channel></rss>
 		`;
 		const mockFetch = (async () => new Response(mockXml, { status: 200 })) as any;
-		const items = await ingestDof(mockFetch);
+		const res = await ingestDof(mockFetch);
+		const items = res.items;
 		expect(items.length).toBe(1);
 		expect(items[0].channel_hint).toBe("laboral");
 	});
 
 	it("returns empty array on network failure", async () => {
 		const mockFetch = (async () => { throw new Error("Network error"); }) as any;
-		const items = await ingestDof(mockFetch);
+		const res = await ingestDof(mockFetch);
+		const items = res.items;
 		expect(items).toEqual([]);
 	});
 });
@@ -349,7 +351,8 @@ describe("Unit tests: CONDUSEF Ingestor", () => {
 			</div>
 		`;
 		const mockFetch = (async () => new Response(mockHtml, { status: 200 })) as any;
-		const items = await ingestCondusef(mockFetch);
+		const res = await ingestCondusef(mockFetch);
+		const items = res.items;
 		expect(items.length).toBe(2);
 		expect(items[0].source).toBe("CONDUSEF");
 		expect(items[0].source_id).toBe("condusef_sanciones-despachos-cobranza-redeco-2026");
@@ -359,7 +362,8 @@ describe("Unit tests: CONDUSEF Ingestor", () => {
 
 	it("returns empty array on network failure", async () => {
 		const mockFetch = (async () => { throw new Error("Connection failed"); }) as any;
-		const items = await ingestCondusef(mockFetch);
+		const res = await ingestCondusef(mockFetch);
+		const items = res.items;
 		expect(items).toEqual([]);
 	});
 });
@@ -376,7 +380,8 @@ describe("Unit tests: CNBV Ingestor", () => {
 			</div>
 		`;
 		const mockFetch = (async () => new Response(mockHtml, { status: 200 })) as any;
-		const items = await ingestCnbv(mockFetch);
+		const res = await ingestCnbv(mockFetch);
+		const items = res.items;
 		expect(items.length).toBe(1);
 		expect(items[0].source).toBe("CNBV");
 		expect(items[0].source_id).toBe("cnbv_indice-capitalizacion-banca-multiple-ifpe");
@@ -386,7 +391,8 @@ describe("Unit tests: CNBV Ingestor", () => {
 
 	it("returns empty array on network failure", async () => {
 		const mockFetch = (async () => { throw new Error("Connection failed"); }) as any;
-		const items = await ingestCnbv(mockFetch);
+		const res = await ingestCnbv(mockFetch);
+		const items = res.items;
 		expect(items).toEqual([]);
 	});
 });
@@ -412,7 +418,8 @@ describe("Unit tests: BANXICO Ingestor", () => {
 			</table>
 		`;
 		const mockFetch = (async () => new Response(mockHtml, { status: 200 })) as any;
-		const items = await ingestBanxico(mockFetch);
+		const res = await ingestBanxico(mockFetch);
+		const items = res.items;
 		expect(items.length).toBe(2);
 		expect(items[0].source).toBe("BANXICO");
 		expect(items[0].source_id).toBe("banxico_circ_14_2017");
@@ -423,7 +430,8 @@ describe("Unit tests: BANXICO Ingestor", () => {
 
 	it("returns empty array on network failure", async () => {
 		const mockFetch = (async () => { throw new Error("Connection failed"); }) as any;
-		const items = await ingestBanxico(mockFetch);
+		const res = await ingestBanxico(mockFetch);
+		const items = res.items;
 		expect(items).toEqual([]);
 	});
 });
