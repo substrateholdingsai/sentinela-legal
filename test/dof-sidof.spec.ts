@@ -4,7 +4,7 @@ import {
 } from "cloudflare:test";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ingestDof } from "../src/ingestors/dof";
-import { classifyChannel } from "../src/ingestors/keywords";
+import { classifyChannel, classifyDofTitle } from "../src/ingestors/keywords";
 import fixture from "./fixtures/sidof-notas-02-12-2026.raw.json";
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
@@ -13,11 +13,19 @@ function mockFetchWith(status: number, body: any) {
 	return vi.fn(async () => new Response(JSON.stringify(body), { status })) as any;
 }
 
-const realCodNotas = new Set([
-	...(fixture.NotasMatutinas || []).map((n: any) => String(n.codNota)),
-	...(fixture.NotasVespertinas || []).map((n: any) => String(n.codNota)),
-	...(fixture.NotasExtraordinarias || []).map((n: any) => String(n.codNota)),
-]);
+function mockFetchFixture(fix: any) {
+	return vi.fn(async (url: string) => {
+		if (url.includes("02-12-2026")) {
+			return new Response(JSON.stringify(fix), { status: 200 });
+		}
+		return new Response(
+			JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }),
+			{ status: 200 },
+		);
+	}) as any;
+}
+
+const EXPECTED_RETAINED = ["5806324", "5806331", "5806347", "5806348", "5806353", "5806354", "5806355"].sort();
 
 describe("Unit tests: DOF Ingestor SIDOF", () => {
 	let originalDate: Date;
@@ -31,45 +39,136 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		vi.useRealTimers();
 	});
 
-	it("parsea las tres listas (Matutinas, Vespertinas, Extraordinarias) del fixture real", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
-		expect(res.error).toBeNull();
-		expect(res.httpStatus).toBe(200);
-		expect(res.rawCount).toBeGreaterThan(0);
-		expect(res.keptCount).toBeGreaterThan(0);
-		const sources = res.items.map((i) => i.source);
-		expect(sources.every((s) => s === "DOF")).toBe(true);
-		// Nota matutina con "medios de disposición" → fintech_banca
-		const hasMatutina = res.items.some((i) => i.source_id === "dof_5806331");
-		expect(hasMatutina).toBe(true);
-		// Nota con "Seguro Social" → laboral
-		const hasImss = res.items.some((i) => i.source_id === "dof_5806324");
-		expect(hasImss).toBe(true);
+	it("E3a: conjunto exacto de codNota retenidos con el fixture real", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		const retained = res.items.map((i) => i.source_id.replace(/^dof_/, "")).sort();
+		expect(retained).toEqual(EXPECTED_RETAINED);
 	});
 
-	it("source_id coincide con codNota del fixture real", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
+	it("E3a: lista de codNota retenidos con títulos (para revisión manual)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		const titlesByCod: Record<string, string> = {};
 		for (const item of res.items) {
-			const codNota = item.source_id.replace(/^dof_/, "");
-			expect(realCodNotas.has(codNota)).toBe(true);
+			titlesByCod[item.source_id.replace(/^dof_/, "")] = item.title;
+		}
+		for (const cod of EXPECTED_RETAINED) {
+			expect(titlesByCod[cod]).toBeDefined();
+		}
+		// eslint-disable-next-line no-console
+		console.log("Retained codNotas y títulos:");
+		for (const cod of EXPECTED_RETAINED) {
+			// eslint-disable-next-line no-console
+			console.log(`  ${cod} | ${titlesByCod[cod]}`);
 		}
 	});
 
-	it("source_url usa la fecha de cada nota (DD/MM/YYYY)", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
-		// Nota 5806324 tiene fecha 02-12-2026 → URL con fecha=02/12/2026
+	it("E3b: rawCount=95, excludedCount=20, skippedNoTitle=14, keptCount=7", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		expect(res.rawCount).toBe(95);
+		expect(res.excludedCount).toBe(20);
+		expect(res.skippedNoTitle).toBe(14);
+		expect(res.keptCount).toBe(7);
+	});
+
+	it("E3b: source_url usa la fecha de cada nota (DD/MM/YYYY)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
 		const item324 = res.items.find((i) => i.source_id === "dof_5806324");
-		if (item324) {
-			expect(item324.source_url).toContain("fecha=02/12/2026");
+		expect(item324).toBeDefined();
+		expect(item324!.source_url).toContain("fecha=02/12/2026");
+	});
+
+	it("E3b: publishedAt se deriva de n.fecha (no es null)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		const item324 = res.items.find((i) => i.source_id === "dof_5806324");
+		expect(item324).toBeDefined();
+		expect(item324!.publishedAt).toBe("2026-12-02T00:00:00.000Z");
+	});
+
+	it("E1: nota sin título cuenta en rawCount pero no se retiene (skippedNoTitle)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		expect(res.skippedNoTitle).toBe(14);
+		for (const item of res.items) {
+			expect(item.title.trim()).not.toBe("");
 		}
 	});
 
-	it("publishedAt se deriva de n.fecha (no es null)", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
-		const item324 = res.items.find((i) => i.source_id === "dof_5806324");
-		if (item324) {
-			expect(item324.publishedAt).toBe("2026-12-02T00:00:00.000Z");
+	it("E1: notas con CONVOCATORIAS en nombreCodOrgaUno se excluyen (excludedCount)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		expect(res.excludedCount).toBe(20);
+		const convCodNotas = [
+			"5806399", "5806397", "5806398", "5806402", "5806401", "5806400",
+			"5806416", "5806415", "5806414", "5806412", "5806411", "5806410",
+			"5806409", "5806408", "5806407", "5806406", "5806405", "5806404",
+			"5806403", "5806413",
+		];
+		const retainedCodNotas = res.items.map((i) => i.source_id.replace(/^dof_/, ""));
+		for (const cod of convCodNotas) {
+			expect(retainedCodNotas).not.toContain(cod);
 		}
+	});
+
+	it("E1 corregida: circular con orgDos BANCO DE MEXICO se retiene (5806355)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		const retainedCodNotas = res.items.map((i) => i.source_id.replace(/^dof_/, ""));
+		expect(retainedCodNotas).toContain("5806355");
+	});
+
+	it("E1 corregida: circular con orgDos SECRETARIA ANTICORRUPCION se descarta (5806335)", async () => {
+		const res = await ingestDof(mockFetchFixture(fixture));
+		const retainedCodNotas = res.items.map((i) => i.source_id.replace(/^dof_/, ""));
+		expect(retainedCodNotas).not.toContain("5806335");
+	});
+
+	it("E3c D6: hoy 500, ayer 200 → httpStatus 500 y error con 'HTTP 500'", async () => {
+		const calls: string[] = [];
+		const mockFetch = vi.fn(async (url: string) => {
+			calls.push(url);
+			if (url.includes("02-12-2026")) {
+				return new Response("Server Error", { status: 500 });
+			}
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		const res = await ingestDof(mockFetch);
+		expect(res.httpStatus).toBe(500);
+		expect(res.error).toContain("HTTP 500");
+		expect(calls.length).toBe(2);
+	});
+
+	it("E3c D6: hoy 200, ayer 500 → httpStatus 500 y error con 'HTTP 500'", async () => {
+		const calls: string[] = [];
+		const mockFetch = vi.fn(async (url: string) => {
+			calls.push(url);
+			if (url.includes("01-12-2026")) {
+				return new Response("Server Error", { status: 500 });
+			}
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		const res = await ingestDof(mockFetch);
+		expect(res.httpStatus).toBe(500);
+		expect(res.error).toContain("HTTP 500");
+		expect(calls.length).toBe(2);
+	});
+
+	it("E2: red caída en primera consulta → se conserva el primer error (no se sobrescribe)", async () => {
+		const mockFetch = vi.fn(async (url: string) => {
+			if (url.includes("02-12-2026")) {
+				throw new Error("Network error hoy");
+			}
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		const res = await ingestDof(mockFetch);
+		expect(res.error).toContain("Network error hoy");
+	});
+
+	it("E2: JSON inválido en primera consulta → se conserva el primer error", async () => {
+		const mockFetch = vi.fn(async (url: string) => {
+			if (url.includes("02-12-2026")) {
+				return new Response("no-es-json", { status: 200 });
+			}
+			return new Response(JSON.stringify({ messageCode: 200, response: "OK", NotasMatutinas: [], NotasVespertinas: [], NotasExtraordinarias: [] }), { status: 200 });
+		}) as any;
+		const res = await ingestDof(mockFetch);
+		expect(res.error).toContain("JSON invalido");
 	});
 
 	it("messageCode != 200 devuelve error sin tragar", async () => {
@@ -137,39 +236,49 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 			NotasVespertinas: [],
 			NotasExtraordinarias: [],
 		};
-		const res = await ingestDof(mockFetchWith(200, syntheticFixture));
+		const res = await ingestDof(mockFetchFixture(syntheticFixture));
 		const item = res.items.find((i) => i.source_id === "dof_9999999");
 		expect(item).toBeDefined();
-		expect(item?.source_url).toContain("fecha=01/12/2026");
-		expect(item?.publishedAt).toBe("2026-12-01T00:00:00.000Z");
+		expect(item!.source_url).toContain("fecha=01/12/2026");
+		expect(item!.publishedAt).toBe("2026-12-01T00:00:00.000Z");
 	});
 
-	it("SINTÉTICO: no es una publicación real — Unidad de Medida y Actualización → canal fiscal", () => {
-		// SINTÉTICO: no es una publicación real
+	it("E3d SINTÉTICO: no es una publicación real — Unidad de Medida y Actualización → canal fiscal", () => {
 		const title = "Unidad de Medida y Actualización (UMA) para el ejercicio fiscal 2027.";
-		const snippet = `${title} (PODER EJECUTIVO - SECRETARIA DE HACIENDA Y CREDITO PUBLICO)`;
-		expect(classifyChannel(`${title} ${snippet}`)).toBe("fiscal");
+		expect(classifyDofTitle(title)).toBe("fiscal");
 	});
 
-	it("SINTÉTICO: no es una publicación real — Seguro Social → canal laboral", () => {
-		// SINTÉTICO: no es una publicación real
+	it("E3d SINTÉTICO: no es una publicación real — Seguro Social → canal laboral", () => {
 		const title = "Reforma a la Ley del Seguro Social en materia de cuidado infantil.";
-		const snippet = `${title} (PODER EJECUTIVO - SECRETARIA DEL TRABAJO Y PREVISION SOCIAL)`;
-		expect(classifyChannel(`${title} ${snippet}`)).toBe("laboral");
+		expect(classifyDofTitle(title)).toBe("laboral");
 	});
 
-	it("filtra notas que no coinciden con ninguna palabra clave", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
-		const titles = res.items.map((i) => i.title);
-		// Nota de UMA (fiscal) si existe en el fixture real debería aparecer
-		const hasUma = titles.some((t) => t.includes("Unidad de Medida y Actualización"));
-		if (hasUma) {
-			expect(titles).toContain(expect.stringContaining("Unidad de Medida y Actualización"));
+	it("E3d SINTÉTICO: no es una publicación real — Circular con orgDos BANCO DE MEXICO → retenida", () => {
+		const title = "Circular 99/2026 sobre pagos con tarjetas";
+		expect(classifyDofTitle(title, "BANCO DE MEXICO")).toBe("fintech_banca");
+	});
+
+	it("E3d SINTÉTICO: no es una publicación real — Circular con orgDos SECRETARIA ANTICORRUPCION → descartada", () => {
+		const title = "Circular 99/2026 sobre pagos con tarjetas";
+		expect(classifyDofTitle(title, "SECRETARIA ANTICORRUPCION Y BUEN GOBIERNO")).toBeNull();
+	});
+
+	it("E3e: ingestDof no toca env.AI", async () => {
+		let aiTouched = false;
+		const throwingAI = new Proxy({}, {
+			get() {
+				aiTouched = true;
+				throw new Error("env.AI no debe usarse en ingestDof");
+			},
+		});
+		const originalAI = env.AI;
+		env.AI = throwingAI as any;
+		try {
+			const res = await ingestDof(mockFetchFixture(fixture));
+			expect(aiTouched).toBe(false);
+			expect(res.items.length).toBeGreaterThan(0);
+		} finally {
+			env.AI = originalAI;
 		}
-	});
-
-	it("no llama a env.AI sin mock", async () => {
-		const res = await ingestDof(mockFetchWith(200, fixture));
-		expect(res.items.length).toBeGreaterThan(0);
 	});
 });
