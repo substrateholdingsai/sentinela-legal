@@ -46,7 +46,9 @@ const KEYWORDS: Record<Channel, RegExp[]> = {
   ],
   laboral: [
     /stps/i,
-    /salario m.nimo/i,
+    /salarios? m.nimos?/i,
+    /conasami/i,
+    /comisi.n nacional de los salarios/i,
     /imss/i,
     /infonavit/i,
     /laboral/i,
