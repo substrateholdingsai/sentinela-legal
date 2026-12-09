@@ -315,3 +315,37 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		}
 	});
 });
+
+describe("titulos del catalogo fiscal", () => {
+	it("salarios minimos 2026 (DOF 09/12/2025, codNota 5775534) → laboral", () => {
+		const title =
+			"Resolución del H. Consejo de Representantes de la Comisión Nacional de los Salarios Mínimos que fija los salarios mínimos generales y profesionales que habrán de regir a partir del 1 de enero de 2026.";
+		expect(classifyDofTitle(title)).toBe("laboral");
+	});
+
+	it("salarios minimos 2027 → laboral", () => {
+		const title =
+			"Resolución del H. Consejo de Representantes de la Comisión Nacional de los Salarios Mínimos que fija los salarios mínimos generales y profesionales que habrán de regir a partir del 1 de enero de 2027.";
+		expect(classifyDofTitle(title)).toBe("laboral");
+	});
+
+	it("UMA 2027 → fiscal (guardia)", () => {
+		expect(classifyDofTitle("Valor de la Unidad de Medida y Actualización para 2027.")).toBe("fiscal");
+	});
+
+	it("RMF 2027 → fiscal (guardia)", () => {
+		expect(classifyDofTitle("Resolución Miscelánea Fiscal para 2027 y sus anexos 1, 1-A, 8 y 19.")).toBe("fiscal");
+	});
+
+	it("INPC → fiscal (guardia)", () => {
+		expect(classifyDofTitle("Índice Nacional de Precios al Consumidor.")).toBe("fiscal");
+	});
+
+	it("tabulador de salarios SEMAR → null (guardia del plural)", () => {
+		expect(
+			classifyDofTitle(
+				"Acuerdo por el que se da a conocer el tabulador de salarios de los servidores públicos de la Secretaría de Marina.",
+			),
+		).toBeNull();
+	});
+});
