@@ -25,7 +25,7 @@ function mockFetchFixture(fix: any) {
 	}) as any;
 }
 
-const EXPECTED_RETAINED = ["5806324", "5806331", "5806347", "5806348", "5806353", "5806354", "5806355"].sort();
+const EXPECTED_RETAINED = ["5806324", "5806331", "5806347", "5806348", "5806355"].sort();
 
 describe("Unit tests: DOF Ingestor SIDOF", () => {
 	let originalDate: Date;
@@ -63,12 +63,12 @@ describe("Unit tests: DOF Ingestor SIDOF", () => {
 		}
 	});
 
-	it("E3b: rawCount=95, excludedCount=20, skippedNoTitle=14, keptCount=7", async () => {
+	it("E3b: rawCount=95, excludedCount=20, skippedNoTitle=14, keptCount=5", async () => {
 		const res = await ingestDof(mockFetchFixture(fixture));
 		expect(res.rawCount).toBe(95);
 		expect(res.excludedCount).toBe(20);
 		expect(res.skippedNoTitle).toBe(14);
-		expect(res.keptCount).toBe(7);
+		expect(res.keptCount).toBe(5);
 	});
 
 	it("E3b: source_url usa la fecha de cada nota (DD/MM/YYYY)", async () => {
@@ -347,5 +347,29 @@ describe("titulos del catalogo fiscal", () => {
 				"Acuerdo por el que se da a conocer el tabulador de salarios de los servidores públicos de la Secretaría de Marina.",
 			),
 		).toBeNull();
+	});
+
+	it("TIIE interbancarias → null (fuera de fintech_banca)", () => {
+		expect(classifyDofTitle("Tasas de interés interbancarias de equilibrio.")).toBeNull();
+	});
+
+	it("TIIE de fondeo bancario → null (fuera de fintech_banca)", () => {
+		expect(
+			classifyDofTitle("Tasa de interés interbancaria de equilibrio de fondeo a un día hábil bancario."),
+		).toBeNull();
+	});
+
+	it("banca múltiple → fintech_banca", () => {
+		expect(
+			classifyDofTitle("Disposiciones de carácter general aplicables a las instituciones de banca múltiple."),
+		).toBe("fintech_banca");
+	});
+
+	it("SINTÉTICO: CNBV por nombre completo → fintech_banca", () => {
+		expect(
+			classifyDofTitle(
+				"Resolución que modifica las disposiciones de carácter general aplicables a las instituciones de crédito, emitida por la Comisión Nacional Bancaria y de Valores.",
+			),
+		).toBe("fintech_banca");
 	});
 });
