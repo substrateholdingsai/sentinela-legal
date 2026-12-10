@@ -37,7 +37,8 @@ const KEYWORDS: Record<Channel, RegExp[]> = {
     /pld/i,
     /lavado/i,
     /fintech/i,
-    /banca/i,
+    /\bbanca\b/i,
+    /comisi.n nacional bancaria/i,
     /spei/i,
     /circular\b/i,
     /ifpe/i,
@@ -83,8 +84,8 @@ export function classifyDofTitle(title: string, orgDos?: string): Channel | null
   if (channel === null) return null;
   if (channel === "fintech_banca") {
     const otherFintechBancaPatterns = [
-      /cnbv/i, /banxico/i, /pld/i, /lavado/i, /fintech/i, /banca/i,
-      /spei/i, /ifpe/i, /capitalizaci/i, /medios de disposici/i,
+      /cnbv/i, /banxico/i, /pld/i, /lavado/i, /fintech/i, /\bbanca\b/i,
+      /comisi.n nacional bancaria/i, /spei/i, /ifpe/i, /capitalizaci/i, /medios de disposici/i,
     ];
     const hasCircular = /circular\b/i.test(title);
     const hasOther = otherFintechBancaPatterns.some((re) => re.test(title));
